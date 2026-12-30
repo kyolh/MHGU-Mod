@@ -4,13 +4,16 @@ on:
   push:
     branches:
       - debug/wardrobe-compat
+      - main
+    tags:
+      - 'v*'
     paths:
       - "曙光风格道具/源码/03_plugins/MobileItems/**"
       - ".github/workflows/mobile-items-cloud-build.yml"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-mobile-items:
@@ -41,3 +44,10 @@ jobs:
           path: 曙光风格道具/源码/04_build/MobileItems/0.3.7/曙光风格道具/romfs/nativeNX/plugins/sunbreak_items.nro
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: 曙光风格道具/源码/04_build/MobileItems/0.3.7/曙光风格道具/romfs/nativeNX/plugins/sunbreak_items.nro
