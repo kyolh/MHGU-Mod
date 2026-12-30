@@ -393,8 +393,11 @@ static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
         drink_boundary.actor = 0;
     bool item_action = group == 1 && (action == MEDICINE_START || action == MEDICINE_FINISH);
     bool drinking = placement || legs_only || (item_action && actor == medicine.actor && medicine.drink_pose && area == medicine.area);
-    if (!legs_only && item_action && (!drinking || (motion != MEDICINE_RAISE_MOTION && motion != MEDICINE_USE_MOTION)))
+    if (!legs_only && item_action && (!drinking || (motion != MEDICINE_RAISE_MOTION && motion != MEDICINE_USE_MOTION))) {
+        log_drink_pose_diag(actor, motion, 0, 0, motion & 0xff, 0, 0,
+            FIELD(Word, actor, FIELD_SKELETON_CACHE), drink_body_mask(actor), "item-motion-not-supported");
         return native(actor, b, c, d);
+    }
     if (!drinking) {
         bool exit = !FIELD(uint8_t, actor, PHYSICS_MODE) &&
             ((group == 1 && (action == 0 || roll_action(action))) || group == 2);
@@ -410,8 +413,11 @@ static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
         return native(actor, b, c, d);
 
 #else
-    if (motion >= 0x600 && !(placement && motion == 2010))
+    if (motion >= 0x600 && !(placement && motion == 2010)) {
+        log_drink_pose_diag(actor, motion, 0, 0, motion & 0xff, 0, 0,
+            FIELD(Word, actor, FIELD_SKELETON_CACHE), drink_body_mask(actor), "motion-out-of-supported-range");
         return native(actor, b, c, d);
+    }
 #endif
     Word common = FIELD(Word, actor, 0xf04 + 4 * (motion >> 8));
     Word common_bank = common ? FIELD(Word, common, 0x64) : 0;
