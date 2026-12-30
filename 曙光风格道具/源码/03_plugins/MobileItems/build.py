@@ -12,14 +12,22 @@ SOURCE = PROJECT / "src"
 LINK = PROJECT / "link"
 sys.path.insert(0, str(PROJECT / "tools"))
 from nro import convert
-from build_medicine_pose import write_medicine_pose
 
 
-def build(output, sunbreak_romfs):
+def build(output, sunbreak_romfs, use_generated_pose=False):
     compiler = os.environ.get("ARM_CC") or PROJECT.parents[1] / "02_toolchain/arm-none-eabi-gcc/bin/arm-none-eabi-gcc.exe"
 
     output.mkdir(parents=True, exist_ok=True)
-    write_medicine_pose(output / "medicine_pose_data.h", sunbreak_romfs)
+    pose_header = output / "medicine_pose_data.h"
+    if use_generated_pose:
+        cached = PROJECT / "build" / "medicine_pose_data.h"
+        if not cached.is_file():
+            raise FileNotFoundError(f"generated pose header not found: {cached}")
+        if cached.resolve() != pose_header.resolve():
+            pose_header.write_bytes(cached.read_bytes())
+    else:
+        from build_medicine_pose import write_medicine_pose
+        write_medicine_pose(pose_header, sunbreak_romfs)
     elf = output / "sunbreak_items.elf"
     subprocess.run([
         str(compiler), "-std=c11", "-mcpu=cortex-a57", "-marm", "-mfpu=neon", "-mfloat-abi=softfp",
@@ -42,5 +50,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sunbreak-romfs", type=Path, default=PROJECT.parents[1] / "Rise-Sunbreak/RomFS")
     parser.add_argument("--output", type=Path, default=PROJECT / "build")
+    parser.add_argument("--use-generated-pose", action="store_true",
+        help="reuse the checked-in medicine_pose_data.h; no game ROMFS dump required")
     args = parser.parse_args()
-    build(args.output.resolve(), args.sunbreak_romfs.resolve())
+    build(args.output.resolve(), args.sunbreak_romfs.resolve(), args.use_generated_pose)
