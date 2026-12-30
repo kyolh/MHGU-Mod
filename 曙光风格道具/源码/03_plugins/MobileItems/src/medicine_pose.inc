@@ -210,11 +210,13 @@ enum {
 };
 
 /* Wardrobe compatibility diagnostics: log only when the observed state changes. */
-static struct {
+typedef struct {
     Word actor, map, records, cache, common, common_bank, clip, table;
     unsigned count, motion, slot, body;
     const char *reason;
-} drink_diag_state;
+} DrinkDiagState;
+
+static DrinkDiagState drink_diag_state;
 
 static void log_drink_pose_diag(Word actor, unsigned motion, Word common,
     Word common_bank, unsigned slot, Word clip, Word table, Word cache,
@@ -231,10 +233,19 @@ static void log_drink_pose_diag(Word actor, unsigned motion, Word common,
         drink_diag_state.slot == slot && drink_diag_state.body == body &&
         drink_diag_state.reason == reason) return;
 
-    drink_diag_state = (typeof(drink_diag_state)){
-        actor, map, records, cache, common, common_bank, clip, table,
-        count, motion, slot, body, reason
-    };
+    drink_diag_state.actor = actor;
+    drink_diag_state.map = map;
+    drink_diag_state.records = records;
+    drink_diag_state.cache = cache;
+    drink_diag_state.common = common;
+    drink_diag_state.common_bank = common_bank;
+    drink_diag_state.clip = clip;
+    drink_diag_state.table = table;
+    drink_diag_state.count = count;
+    drink_diag_state.motion = motion;
+    drink_diag_state.slot = slot;
+    drink_diag_state.body = body;
+    drink_diag_state.reason = reason;
     forge_log(1, "[mobile-items][pose-diag] reason=%s actor=%x joints=%u map=%x records=%x cache=%x motion=%u common=%x bank=%x slot=%u clip=%x table=%x mask=%x",
         reason, actor, count, map, records, cache, motion, common,
         common_bank, slot, clip, table, body);
