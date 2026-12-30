@@ -15,10 +15,3 @@ GU 1.4 的 sub_6027F678 计算镜头相对目标角。sub_602F80F8 在 0x2f8190 
 0.3.0 地面放置使用本机曙光 patch_014 条目 7132 中的 put、put_trap、put_taru 节点，分别采样 bank 2 动作 5、7、11，接触帧估计为 34、84、72。GU 动作组 1 的 75/76、79/80、88/89 分别对应准备与放下。仅在骨架计算时替换轨道，未更改地图对象和事件。粉尘过滤举瓶和使用阶段的 pl_nomu 请求，模拟测试替代了游戏调用地址，声音和生成帧需实机核对。
 
 0.3.1 移除所有桶类动作覆盖。普通本地猎人地面陷阱按步长累计曙光帧，84 帧提交 GU 原生 1/80，参数 12，原生入口生成和扣除，160 帧调用 GU 收尾。高速设置取自 GU 初始化时的 2 倍动画速率，改为只给当前陷阱 uShellPlcom_006 的阶段 1、2 计时器额外加一步。对象进入阶段 3 后退出。特殊分支 341 保留 GU 实现。需实测动作、实际展开和生效时间。
-
-
-## Hunter Wardrobe 兼容性诊断构建
-
-分支：`debug/wardrobe-compat`。该分支在姿态评估入口增加状态变化触发的诊断日志，输出 Actor、骨骼数量、映射表、records、cache、motion/common bank/native slot、clip/table 和 body mask；映射表逐骨骼记录有效性。诊断不会改变原版回退路径。
-
-GitHub Actions 可通过向该分支推送 MobileItems 源码变更自动触发，也可在 Actions 页面手动运行 **MobileItems Wardrobe Diagnostics**。构建复用仓库内已生成的 `build/medicine_pose_data.h`，因此不需要在云端提供个人游戏 ROMFS。成功后下载 `MobileItems-Wardrobe-Diagnostics` artifact，里面包含完整插件 romfs 目录。此云构建只编译 NRO，不执行依赖本地逆向工作区的完整 `test.py`。
