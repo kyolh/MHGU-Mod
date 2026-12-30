@@ -377,8 +377,70 @@ static Word final_item_blend(Word actor)
     return result;
 }
 
+/* Observe the local hunter on every skeleton-evaluation pass, not only while
+   the medicine pose is active. Outfit swaps are reported on the first
+   evaluation after their skeleton inputs become visible. */
+typedef struct {
+    Word actor, map, records, cache, table;
+    Word body, map_hash;
+    unsigned count;
+} EquipmentSkeletonDiag;
+
+static EquipmentSkeletonDiag equipment_skeleton_diag;
+
+static void log_equipment_skeleton_snapshot(Word actor)
+{
+    if (!actor) return;
+
+    unsigned count = FIELD(Word, actor, FIELD_SKELETON_JOINTS);
+    Word map = FIELD(Word, actor, DRINK_JOINT_MAP);
+    Word records = FIELD(Word, actor, DRINK_JOINT_RECORDS);
+    Word cache = FIELD(Word, actor, FIELD_SKELETON_CACHE);
+    Word table = FIELD(Word, actor, 0xf00);
+    Word body = drink_body_mask(actor);
+    Word map_hash = 2166136261u;
+
+    if (map && count <= DRINK_SLOT_COUNT) {
+        for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
+            if (track == DRINK_PELVIS_POSITION) continue;
+            unsigned bone = drink_track_ids[track] >> 16;
+            unsigned joint = FIELD(uint8_t, map, bone);
+            map_hash = (map_hash ^ (Word)bone) * 16777619u;
+            map_hash = (map_hash ^ (Word)joint) * 16777619u;
+        }
+    } else {
+        map_hash = 0;
+    }
+
+    EquipmentSkeletonDiag *last = &equipment_skeleton_diag;
+    if (last->actor == actor && last->map == map &&
+        last->records == records && last->cache == cache &&
+        last->table == table && last->body == body &&
+        last->map_hash == map_hash && last->count == count) return;
+
+    *last = (EquipmentSkeletonDiag){actor, map, records, cache, table,
+        body, map_hash, count};
+
+    forge_log(1, "[mobile-items][equip-diag] skeleton-change actor=%x joints=%u map=%x map_hash=%x records=%x cache=%x table=%x mask=%x group=%u action=%u motion=%u",
+        actor, count, map, map_hash, records, cache, table, body,
+        FIELD(uint16_t, actor, ACTION_GROUP), FIELD(uint16_t, actor, ACTION_NO),
+        FIELD(uint16_t, actor, MAIN_MOTION));
+
+    if (map && count <= DRINK_SLOT_COUNT) {
+        for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
+            if (track == DRINK_PELVIS_POSITION) continue;
+            unsigned bone = drink_track_ids[track] >> 16;
+            unsigned joint = FIELD(uint8_t, map, bone);
+            forge_log(1, "[mobile-items][equip-diag] bone-map bone=%u joint=%u valid=%u",
+                bone, joint, joint < count);
+        }
+    }
+}
+
 static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
 {
+    if (actor && actor == local_hunter)
+        log_equipment_skeleton_snapshot(actor);
 #ifndef RISE_ITEMS_STANDALONE
     if (wall_crest_active(actor)) {
         if (actor == drink_boundary.actor) drink_boundary.actor = 0;
