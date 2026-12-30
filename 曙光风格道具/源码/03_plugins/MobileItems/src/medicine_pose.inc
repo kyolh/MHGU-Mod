@@ -435,7 +435,7 @@ static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
     skeleton_signature = (skeleton_signature ^ FIELD(Word, actor, DRINK_JOINT_RECORDS)) * 16777619u;
     skeleton_signature = (skeleton_signature ^ cache) * 16777619u;
     skeleton_signature = (skeleton_signature ^ body) * 16777619u;
-    if (skeleton_map && skeleton_count <= DRINK_SLOT_COUNT) {
+    if (skeleton_map && skeleton_count > DRINK_JOINT_COUNT) {
         for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
             if (track == DRINK_PELVIS_POSITION) continue;
             Word track_id = drink_track_id(donor, track);
