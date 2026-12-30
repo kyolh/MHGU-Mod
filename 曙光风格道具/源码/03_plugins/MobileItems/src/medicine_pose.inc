@@ -10,27 +10,44 @@ struct DrinkGaitPose { float track[DRINK_GAIT_TRACKS][4]; };
 #define DRINK_POSE_SLOT 81
 #endif
 
-// Physics joints may be interleaved. Keep GU slot indices for the 19
-// body joints and never substitute an accessory cursor.
-static Word drink_body_mask(Word actor)
+/* Resolve every pose track against the actor's current equipment skeleton.
+   The donor clip supplies the same track IDs used by the pose evaluator. */
+static Word drink_track_id(Word donor, unsigned track)
+{
+#ifdef RISE_ITEMS_STANDALONE
+    (void)donor;
+    return drink_track_ids[track];
+#else
+    if (!donor) return 0;
+    Word source = donor + (track + 1) * FIELD_SLOPE_TRACK_SIZE;
+    return FIELD(Word, source, 0) >> 8;
+#endif
+}
+
+static Word drink_body_mask(Word actor, Word donor)
 {
     unsigned count = FIELD(Word, actor, FIELD_SKELETON_JOINTS);
-    if (count == DRINK_JOINT_COUNT) return (1u << DRINK_JOINT_COUNT) - 1;
-#ifdef RISE_ITEMS_STANDALONE
     Word map = FIELD(Word, actor, DRINK_JOINT_MAP);
-    if (!map || count < DRINK_JOINT_COUNT || count > DRINK_SLOT_COUNT) return 0;
+    if (!map) {
+        /* Preserve the original GU layout only when its known 19-slot
+           skeleton is present and the game has no mapping table. */
+        return count == DRINK_JOINT_COUNT ?
+            (1u << DRINK_JOINT_COUNT) - 1 : 0;
+    }
+    if (!donor || !count || count > DRINK_SLOT_COUNT) return 0;
+
     Word mask = 0;
     for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
         if (track == DRINK_PELVIS_POSITION) continue;
-        unsigned bone = drink_track_ids[track] >> 16;
+        Word track_id = drink_track_id(donor, track);
+        unsigned bone = track_id >> 16;
+        if (bone > 0xff) return 0;
         unsigned joint = FIELD(uint8_t, map, bone);
-        if (joint >= count || (mask & (1u << joint))) return 0;
+        if (joint == 0xff || joint >= count || joint >= DRINK_SLOT_COUNT ||
+            (mask & (1u << joint))) return 0;
         mask |= 1u << joint;
     }
     return mask;
-#else
-    return 0;
-#endif
 }
 
 static Call native_drink_skeleton, native_drink_skeleton_secondary;
@@ -209,64 +226,14 @@ enum {
     DRINK_JOINT_ROTATION = 0x60, DRINK_JOINT_POSITION = 0x80,
 };
 
-/* Wardrobe compatibility diagnostics: log only when the observed state changes. */
-typedef struct {
-    Word actor, map, records, cache, common, common_bank, clip, table;
-    unsigned count, motion, slot, body;
-    const char *reason;
-} DrinkDiagState;
 
-static DrinkDiagState drink_diag_state;
-
-static void log_drink_pose_diag(Word actor, unsigned motion, Word common,
-    Word common_bank, unsigned slot, Word clip, Word table, Word cache,
-    Word body, const char *reason)
-{
-    unsigned count = FIELD(Word, actor, FIELD_SKELETON_JOINTS);
-    Word map = FIELD(Word, actor, DRINK_JOINT_MAP);
-    Word records = FIELD(Word, actor, DRINK_JOINT_RECORDS);
-    if (drink_diag_state.actor == actor && drink_diag_state.map == map &&
-        drink_diag_state.records == records && drink_diag_state.cache == cache &&
-        drink_diag_state.common == common && drink_diag_state.common_bank == common_bank &&
-        drink_diag_state.clip == clip && drink_diag_state.table == table &&
-        drink_diag_state.count == count && drink_diag_state.motion == motion &&
-        drink_diag_state.slot == slot && drink_diag_state.body == body &&
-        drink_diag_state.reason == reason) return;
-
-    drink_diag_state.actor = actor;
-    drink_diag_state.map = map;
-    drink_diag_state.records = records;
-    drink_diag_state.cache = cache;
-    drink_diag_state.common = common;
-    drink_diag_state.common_bank = common_bank;
-    drink_diag_state.clip = clip;
-    drink_diag_state.table = table;
-    drink_diag_state.count = count;
-    drink_diag_state.motion = motion;
-    drink_diag_state.slot = slot;
-    drink_diag_state.body = body;
-    drink_diag_state.reason = reason;
-    forge_log(1, "[mobile-items][pose-diag] reason=%s actor=%x joints=%u map=%x records=%x cache=%x motion=%u common=%x bank=%x slot=%u clip=%x table=%x mask=%x",
-        reason, actor, count, map, records, cache, motion, common,
-        common_bank, slot, clip, table, body);
-#ifdef RISE_ITEMS_STANDALONE
-    if (map && count <= DRINK_SLOT_COUNT) {
-        for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
-            if (track == DRINK_PELVIS_POSITION) continue;
-            unsigned bone = drink_track_ids[track] >> 16;
-            unsigned joint = FIELD(uint8_t, map, bone);
-            forge_log(1, "[mobile-items][pose-diag] map bone=%u joint=%u valid=%u",
-                bone, joint, joint < count);
-        }
-    }
-#endif
-}
 
 static struct {
     Word actor, bank;
     unsigned area;
     float age;
     bool drinking, has_sample;
+    Word skeleton_signature;
     float pose[DRINK_SLOT_COUNT][2][4];
     float sampled[DRINK_SLOT_COUNT][2][4];
 } drink_boundary;
@@ -275,10 +242,9 @@ static struct {
 static float last_stride[DRINK_SLOT_COUNT][2][4];
 static bool stride_sampled;
 
-static bool sample_drink_locals(Word actor, float pose[DRINK_SLOT_COUNT][2][4])
+static bool sample_drink_locals(Word actor, Word body, float pose[DRINK_SLOT_COUNT][2][4])
 {
     Word records = FIELD(Word, actor, DRINK_JOINT_RECORDS);
-    Word body = drink_body_mask(actor);
     if (!records || !body) return false;
     for (unsigned joint = 0; joint < DRINK_SLOT_COUNT; ++joint) {
         if (!(body & (1u << joint))) continue;
@@ -298,7 +264,8 @@ static void tick_drink_boundary(Word actor, float step)
         drink_boundary.age += step;
 }
 
-static float drink_boundary_weight(Word actor, Word bank, unsigned area, bool drinking)
+static float drink_boundary_weight(Word actor, Word bank, unsigned area, bool drinking,
+    Word body, Word skeleton_signature)
 {
     if (drink_boundary.actor != actor || drink_boundary.drinking != drinking) {
         if (!drinking && drink_boundary.actor == actor && drink_boundary.has_sample) {
@@ -308,10 +275,11 @@ static float drink_boundary_weight(Word actor, Word bank, unsigned area, bool dr
                 for (unsigned usage = 0; usage < 2; ++usage)
                     for (unsigned axis = 0; axis < 4; ++axis)
                         drink_boundary.pose[joint][usage][axis] = drink_boundary.sampled[joint][usage][axis];
-        } else if (!sample_drink_locals(actor, drink_boundary.pose)) {
+        } else if (!sample_drink_locals(actor, body, drink_boundary.pose)) {
             return 1.f;
         }
         drink_boundary.actor = actor;
+        drink_boundary.skeleton_signature = skeleton_signature;
         drink_boundary.bank = bank;
         drink_boundary.area = area;
         drink_boundary.drinking = drinking;
@@ -342,15 +310,16 @@ static bool owns_trap_pose(Word actor)
 // GU blends the previous action into the evaluated skeleton at 0x950f50.
 // The moving lower body has already made that transition in our sampler.
 static Word (*native_final_blend)(Word);
-static Word stride_joints;
+static Word stride_joints, stride_body_mask;
 static bool stride_blend_logged;
 
 static Word final_item_blend(Word actor)
 {
     if (!actor || actor != local_hunter || !stride_joints)
         return native_final_blend(actor);
-    Word mask = stride_joints & drink_body_mask(actor);
+    Word mask = stride_joints & stride_body_mask;
     stride_joints = 0;
+    stride_body_mask = 0;
     Word table = FIELD(Word, actor, 0xf00);
     if (!table || !mask ||
         FIELD(uint8_t, actor, PHYSICS_MODE) || !(FIELD(float, actor, 0x510) > 0.f) ||
@@ -377,70 +346,8 @@ static Word final_item_blend(Word actor)
     return result;
 }
 
-/* Observe the local hunter on every skeleton-evaluation pass, not only while
-   the medicine pose is active. Outfit swaps are reported on the first
-   evaluation after their skeleton inputs become visible. */
-typedef struct {
-    Word actor, map, records, cache, table;
-    Word body, map_hash;
-    unsigned count;
-} EquipmentSkeletonDiag;
-
-static EquipmentSkeletonDiag equipment_skeleton_diag;
-
-static void log_equipment_skeleton_snapshot(Word actor)
-{
-    if (!actor) return;
-
-    unsigned count = FIELD(Word, actor, FIELD_SKELETON_JOINTS);
-    Word map = FIELD(Word, actor, DRINK_JOINT_MAP);
-    Word records = FIELD(Word, actor, DRINK_JOINT_RECORDS);
-    Word cache = FIELD(Word, actor, FIELD_SKELETON_CACHE);
-    Word table = FIELD(Word, actor, 0xf00);
-    Word body = drink_body_mask(actor);
-    Word map_hash = 2166136261u;
-
-    if (map && count <= DRINK_SLOT_COUNT) {
-        for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
-            if (track == DRINK_PELVIS_POSITION) continue;
-            unsigned bone = drink_track_ids[track] >> 16;
-            unsigned joint = FIELD(uint8_t, map, bone);
-            map_hash = (map_hash ^ (Word)bone) * 16777619u;
-            map_hash = (map_hash ^ (Word)joint) * 16777619u;
-        }
-    } else {
-        map_hash = 0;
-    }
-
-    EquipmentSkeletonDiag *last = &equipment_skeleton_diag;
-    if (last->actor == actor && last->map == map &&
-        last->records == records && last->cache == cache &&
-        last->table == table && last->body == body &&
-        last->map_hash == map_hash && last->count == count) return;
-
-    *last = (EquipmentSkeletonDiag){actor, map, records, cache, table,
-        body, map_hash, count};
-
-    forge_log(1, "[mobile-items][equip-diag] skeleton-change actor=%x joints=%u map=%x map_hash=%x records=%x cache=%x table=%x mask=%x group=%u action=%u motion=%u",
-        actor, count, map, map_hash, records, cache, table, body,
-        FIELD(uint16_t, actor, ACTION_GROUP), FIELD(uint16_t, actor, ACTION_NO),
-        FIELD(uint16_t, actor, MAIN_MOTION));
-
-    if (map && count <= DRINK_SLOT_COUNT) {
-        for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
-            if (track == DRINK_PELVIS_POSITION) continue;
-            unsigned bone = drink_track_ids[track] >> 16;
-            unsigned joint = FIELD(uint8_t, map, bone);
-            forge_log(1, "[mobile-items][equip-diag] bone-map bone=%u joint=%u valid=%u",
-                bone, joint, joint < count);
-        }
-    }
-}
-
 static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
 {
-    if (actor && actor == local_hunter)
-        log_equipment_skeleton_snapshot(actor);
 #ifndef RISE_ITEMS_STANDALONE
     if (wall_crest_active(actor)) {
         if (actor == drink_boundary.actor) drink_boundary.actor = 0;
@@ -467,8 +374,6 @@ static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
     bool item_action = group == 1 && (action == MEDICINE_START || action == MEDICINE_FINISH);
     bool drinking = placement || legs_only || (item_action && actor == medicine.actor && medicine.drink_pose && area == medicine.area);
     if (!legs_only && item_action && (!drinking || (motion != MEDICINE_RAISE_MOTION && motion != MEDICINE_USE_MOTION))) {
-        log_drink_pose_diag(actor, motion, 0, 0, motion & 0xff, 0, 0,
-            FIELD(Word, actor, FIELD_SKELETON_CACHE), drink_body_mask(actor), "item-motion-not-supported");
         return native(actor, b, c, d);
     }
     if (!drinking) {
@@ -487,50 +392,60 @@ static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
 
 #else
     if (motion >= 0x600 && !(placement && motion == 2010)) {
-        log_drink_pose_diag(actor, motion, 0, 0, motion & 0xff, 0, 0,
-            FIELD(Word, actor, FIELD_SKELETON_CACHE), drink_body_mask(actor), "motion-out-of-supported-range");
         return native(actor, b, c, d);
     }
+#endif
+#ifndef RISE_ITEMS_STANDALONE
+    Word donor = FIELD(Word, clip, 0);
+    if (!donor) return native(actor, b, c, d);
+#else
+    Word donor = 0;
 #endif
     Word common = FIELD(Word, actor, 0xf04 + 4 * (motion >> 8));
     Word common_bank = common ? FIELD(Word, common, 0x64) : 0;
     unsigned native_slot = motion & 0xff;
     Word cache = FIELD(Word, actor, FIELD_SKELETON_CACHE);
-    Word body = drink_body_mask(actor);
-    if (!common_bank) {
-        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "common-bank-null");
-        return native(actor, b, c, d);
+    Word body = drink_body_mask(actor, donor);
+    Word skeleton_signature = 2166136261u;
+    unsigned skeleton_count = FIELD(Word, actor, FIELD_SKELETON_JOINTS);
+    Word skeleton_map = FIELD(Word, actor, DRINK_JOINT_MAP);
+    skeleton_signature = (skeleton_signature ^ skeleton_count) * 16777619u;
+    skeleton_signature = (skeleton_signature ^ skeleton_map) * 16777619u;
+    skeleton_signature = (skeleton_signature ^ FIELD(Word, actor, DRINK_JOINT_RECORDS)) * 16777619u;
+    skeleton_signature = (skeleton_signature ^ cache) * 16777619u;
+    skeleton_signature = (skeleton_signature ^ body) * 16777619u;
+    if (skeleton_map && skeleton_count <= DRINK_SLOT_COUNT) {
+        for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
+            if (track == DRINK_PELVIS_POSITION) continue;
+            Word track_id = drink_track_id(donor, track);
+            unsigned bone = track_id >> 16;
+            if (bone > 0xff) {
+                skeleton_signature = 0;
+                break;
+            }
+            unsigned joint = FIELD(uint8_t, skeleton_map, bone);
+            skeleton_signature = (skeleton_signature ^ track_id) * 16777619u;
+            skeleton_signature = (skeleton_signature ^ joint) * 16777619u;
+        }
     }
-    if (FIELD(uint16_t, common_bank, 6) <= native_slot) {
-        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "native-slot-out-of-range");
-        return native(actor, b, c, d);
+    if (drink_boundary.actor == actor &&
+        drink_boundary.skeleton_signature != skeleton_signature) {
+        drink_boundary.actor = 0;
+        drink_boundary.has_sample = false;
+        stride_joints = 0;
     }
-    if (!cache) {
-        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "skeleton-cache-null");
-        return native(actor, b, c, d);
-    }
-    if (!body) {
-        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "body-mask-zero");
-        return native(actor, b, c, d);
-    }
+    stride_body_mask = body;
+    if (!common_bank) return native(actor, b, c, d);
+    if (FIELD(uint16_t, common_bank, 6) <= native_slot) return native(actor, b, c, d);
+    if (!cache) return native(actor, b, c, d);
+    if (!body) return native(actor, b, c, d);
     Word native_clip = FIELD(Word, common_bank, 8 + 4 * native_slot);
-    if (!native_clip) {
-        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "native-clip-null");
-        return native(actor, b, c, d);
-    }
+    if (!native_clip) return native(actor, b, c, d);
     Word table = FIELD(Word, native_clip, 0);
     Word table_end = table + FIELD(Word, native_clip, 4) * FIELD_SLOPE_TRACK_SIZE;
-    if (!table) {
-        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, native_clip, table, cache, body, "native-track-table-null");
-        return native(actor, b, c, d);
-    }
-    log_drink_pose_diag(actor, motion, common, common_bank, native_slot, native_clip, table, cache, body, "pose-inputs-valid");
-#ifndef RISE_ITEMS_STANDALONE
-    Word donor = FIELD(Word, clip, 0);
-    if (!donor) return native(actor, b, c, d);
-#endif
+    if (!table) return native(actor, b, c, d);
 
-    float weight = drink_boundary_weight(actor, bank, area, drinking);
+    float weight = drink_boundary_weight(actor, bank, area, drinking, body, skeleton_signature);
     if (!drinking && (weight >= 1.f || !sample_field_track)) {
         drink_boundary.actor = 0;
         return evaluate_field_pose(native, actor, b, c, d);
@@ -561,8 +476,7 @@ static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
 #ifdef RISE_ITEMS_STANDALONE
                 Word track_id = drink_track_ids[track];
 #else
-                Word source = donor + (track + 1) * FIELD_SLOPE_TRACK_SIZE;
-                Word track_id = FIELD(Word, source, 0) >> 8;
+                Word track_id = drink_track_id(donor, track);
 #endif
                 if (cursors[track] || track_id != id) continue;
                 float mix = weight;
@@ -626,7 +540,7 @@ static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
     for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track)
         if (cursors[track]) FIELD(struct FieldTrackCursor, cursors[track], 0) = original[track];
     if (drinking && drink_boundary.actor == actor)
-        drink_boundary.has_sample = sample_drink_locals(actor, drink_boundary.sampled);
+        drink_boundary.has_sample = sample_drink_locals(actor, body, drink_boundary.sampled);
     return result;
 }
 
