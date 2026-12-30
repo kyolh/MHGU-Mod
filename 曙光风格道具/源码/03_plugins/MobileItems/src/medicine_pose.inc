@@ -27,21 +27,19 @@ static Word drink_track_id(Word donor, unsigned track)
 static Word drink_body_mask_for_pose(Word actor, Word donor)
 {
     unsigned count = FIELD(Word, actor, FIELD_SKELETON_JOINTS);
+
+    /* Keep the original GU layout untouched for its native 19-joint skeleton.
+       The stock pose uses slots 0..18 directly and does not need the map. */
+    if (count == DRINK_JOINT_COUNT)
+        return (1u << DRINK_JOINT_COUNT) - 1;
+
+    /* Extended equipment skeletons may contain extra joints. Resolve only
+       the 19 joints used by this pose; ignore every unrelated extra joint. */
+    if (count < DRINK_JOINT_COUNT) return 0;
     Word map = FIELD(Word, actor, DRINK_JOINT_MAP);
-    if (!count || count > DRINK_SLOT_COUNT) return 0;
-    if (!map) {
-        /* Preserve the original GU layout only when its known 19-slot
-           skeleton is present and the game has no mapping table. */
-        return count == DRINK_JOINT_COUNT ?
-            (1u << DRINK_JOINT_COUNT) - 1 : 0;
-    }
+    if (!map) return 0;
 #ifndef RISE_ITEMS_STANDALONE
-    /* Non-pose callers (stride entry sampling) have no donor clip.
-       Keep their legacy layout only; the active drink evaluator always
-       supplies its live donor and uses the mapped path below. */
-    if (!donor)
-        return count == DRINK_JOINT_COUNT ?
-            (1u << DRINK_JOINT_COUNT) - 1 : 0;
+    if (!donor) return 0;
 #else
     (void)donor;
 #endif
