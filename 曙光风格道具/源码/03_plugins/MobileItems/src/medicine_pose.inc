@@ -209,6 +209,48 @@ enum {
     DRINK_JOINT_ROTATION = 0x60, DRINK_JOINT_POSITION = 0x80,
 };
 
+/* Wardrobe compatibility diagnostics: log only when the observed state changes. */
+static struct {
+    Word actor, map, records, cache, common, common_bank, clip, table;
+    unsigned count, motion, slot, body;
+    const char *reason;
+} drink_diag_state;
+
+static void log_drink_pose_diag(Word actor, unsigned motion, Word common,
+    Word common_bank, unsigned slot, Word clip, Word table, Word cache,
+    Word body, const char *reason)
+{
+    unsigned count = FIELD(Word, actor, FIELD_SKELETON_JOINTS);
+    Word map = FIELD(Word, actor, DRINK_JOINT_MAP);
+    Word records = FIELD(Word, actor, DRINK_JOINT_RECORDS);
+    if (drink_diag_state.actor == actor && drink_diag_state.map == map &&
+        drink_diag_state.records == records && drink_diag_state.cache == cache &&
+        drink_diag_state.common == common && drink_diag_state.common_bank == common_bank &&
+        drink_diag_state.clip == clip && drink_diag_state.table == table &&
+        drink_diag_state.count == count && drink_diag_state.motion == motion &&
+        drink_diag_state.slot == slot && drink_diag_state.body == body &&
+        drink_diag_state.reason == reason) return;
+
+    drink_diag_state = (typeof(drink_diag_state)){
+        actor, map, records, cache, common, common_bank, clip, table,
+        count, motion, slot, body, reason
+    };
+    forge_log(1, "[mobile-items][pose-diag] reason=%s actor=%x joints=%u map=%x records=%x cache=%x motion=%u common=%x bank=%x slot=%u clip=%x table=%x mask=%x",
+        reason, actor, count, map, records, cache, motion, common,
+        common_bank, slot, clip, table, body);
+#ifdef RISE_ITEMS_STANDALONE
+    if (map && count <= DRINK_SLOT_COUNT) {
+        for (unsigned track = 0; track < DRINK_POSE_TRACKS; ++track) {
+            if (track == DRINK_PELVIS_POSITION) continue;
+            unsigned bone = drink_track_ids[track] >> 16;
+            unsigned joint = FIELD(uint8_t, map, bone);
+            forge_log(1, "[mobile-items][pose-diag] map bone=%u joint=%u valid=%u",
+                bone, joint, joint < count);
+        }
+    }
+#endif
+}
+
 static struct {
     Word actor, bank;
     unsigned area;
@@ -376,12 +418,34 @@ static Word evaluate_drink_pose(Call native, Word actor, Word b, Word c, Word d)
     unsigned native_slot = motion & 0xff;
     Word cache = FIELD(Word, actor, FIELD_SKELETON_CACHE);
     Word body = drink_body_mask(actor);
-    if (!common_bank || FIELD(uint16_t, common_bank, 6) <= native_slot || !cache || !body) return native(actor, b, c, d);
+    if (!common_bank) {
+        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "common-bank-null");
+        return native(actor, b, c, d);
+    }
+    if (FIELD(uint16_t, common_bank, 6) <= native_slot) {
+        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "native-slot-out-of-range");
+        return native(actor, b, c, d);
+    }
+    if (!cache) {
+        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "skeleton-cache-null");
+        return native(actor, b, c, d);
+    }
+    if (!body) {
+        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "body-mask-zero");
+        return native(actor, b, c, d);
+    }
     Word native_clip = FIELD(Word, common_bank, 8 + 4 * native_slot);
-    if (!native_clip) return native(actor, b, c, d);
+    if (!native_clip) {
+        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, 0, 0, cache, body, "native-clip-null");
+        return native(actor, b, c, d);
+    }
     Word table = FIELD(Word, native_clip, 0);
     Word table_end = table + FIELD(Word, native_clip, 4) * FIELD_SLOPE_TRACK_SIZE;
-    if (!table) return native(actor, b, c, d);
+    if (!table) {
+        log_drink_pose_diag(actor, motion, common, common_bank, native_slot, native_clip, table, cache, body, "native-track-table-null");
+        return native(actor, b, c, d);
+    }
+    log_drink_pose_diag(actor, motion, common, common_bank, native_slot, native_clip, table, cache, body, "pose-inputs-valid");
 #ifndef RISE_ITEMS_STANDALONE
     Word donor = FIELD(Word, clip, 0);
     if (!donor) return native(actor, b, c, d);
