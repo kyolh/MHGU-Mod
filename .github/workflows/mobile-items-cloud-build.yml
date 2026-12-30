@@ -1,0 +1,42 @@
+name: MobileItems Wardrobe Diagnostics
+
+on:
+  push:
+    branches:
+      - debug/wardrobe-compat
+    paths:
+      - "曙光风格道具/源码/03_plugins/MobileItems/**"
+      - ".github/workflows/mobile-items-cloud-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-mobile-items:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install ARM GCC
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+
+      - name: Build diagnostic NRO
+        working-directory: 曙光风格道具/源码/03_plugins/MobileItems
+        env:
+          ARM_CC: arm-none-eabi-gcc
+        run: |
+          python3 build.py --use-generated-pose --output "$RUNNER_TEMP/mobileitems-build"
+          test -s ../04_build/MobileItems/0.3.7/曙光风格道具/romfs/nativeNX/plugins/sunbreak_items.nro
+          sha256sum ../04_build/MobileItems/0.3.7/曙光风格道具/romfs/nativeNX/plugins/sunbreak_items.nro
+
+      - name: Upload diagnostic NRO
+        uses: actions/upload-artifact@v4
+        with:
+          name: MobileItems-Wardrobe-Diagnostics
+          path: 曙光风格道具/源码/04_build/MobileItems/0.3.7/曙光风格道具/romfs/nativeNX/plugins/sunbreak_items.nro
+          if-no-files-found: error
+          retention-days: 14
